@@ -1,0 +1,68 @@
+name: Release
+# Releases the packages pinned in release.json, in order. Each package publishes through its
+# own publish.yml (PyPI Trusted Publishing, Marketplace tokens), dispatched here on an
+# annotated tag that carries this run's URL (Release-Orchestrator). Nothing is built here.
+run-name: >-
+  ${{ inputs.dry_run && 'Rehearse' || 'Release' }} ${{ inputs.package || 'every pinned package' }}
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Rehearse: verify every pin downstream, tag and publish nothing"
+        type: boolean
+        default: true
+      package:
+        description: "Only this package (default: every pinned package in release.json, in order)"
+        type: string
+        default: ""
+
+permissions: {}
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: ${{ inputs.dry_run && 'Rehearse' || 'Release' }} release.json
+    runs-on: ubuntu-latest
+    # Required reviewers on this environment approve every run, rehearsals included.
+    environment: release
+    timeout-minutes: 300
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Validate release.json
+        id: manifest
+        run: |
+          python3 scripts/orchestrate.py check
+          echo "repositories=$(python3 scripts/orchestrate.py repositories)" >> "$GITHUB_OUTPUT"
+
+      # The release App may tag and dispatch workflows in exactly the repositories that
+      # release.json names, for the length of this job.
+      - name: Mint the release App's token
+        id: app-token
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.manifest.outputs.repositories }}
+          permission-contents: write
+          permission-actions: write
+
+      - name: ${{ inputs.dry_run && 'Rehearse' || 'Release' }}
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          ORCHESTRATOR_RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          PACKAGE: ${{ inputs.package }}
+        run: |
+          set -euo pipefail
+          args=(release --orchestrator-run "$ORCHESTRATOR_RUN")
+          [ "$DRY_RUN" = "true" ] && args+=(--dry-run)
+          [ -n "$PACKAGE" ] && args+=(--package "$PACKAGE")
+          python3 scripts/orchestrate.py "${args[@]}"

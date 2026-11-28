@@ -1,0 +1,315 @@
+"""The orchestrator pins exact bytes, tags only reviewed trees, and never publishes itself."""
+from __future__ import annotations
+
+import copy
+import hashlib
+import io
+import json
+from pathlib import Path
+import sys
+import unittest
+import zipfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import orchestrate as o  # noqa: E402
+
+REPO = "buchochelliq-labs/intentumdiff-python"
+SOURCE = "a" * 40
+CORE = "c" * 40
+TREE = "t" * 40
+HEAD = "b" * 40
+RUN = "https://github.com/buchochelliq-labs/intentumdiff-release/actions/runs/77"
+WHEEL_TAG = {"ubuntu-latest": "manylinux_2_39_x86_64", "macos-latest": "macosx_11_0_arm64",
+             "windows-latest": "win_amd64", "windows-11-arm": "win_arm64"}
+
+
+def package(**overrides) -> dict:
+    base = {"name": "intentumdiff-python", "repo": REPO, "kind": "pypi-wheels",
+            "distribution": "intentumdiff-python", "version": "0.0.3b2", "tag": "v0.0.3b2",
+            "branch": "main", "rc_branch": "release/v0.0.3-rc", "workflow": "publish.yml", "pins": None}
+    base.update(overrides)
+    return base
+
+
+def evidence(platform: str, *, source=SOURCE, core=CORE, profile="release", lie=False) -> tuple[bytes, str]:
+    wheel = f"dist/intentumdiff_python-0.0.3b2-py3-none-{WHEEL_TAG[platform]}.whl"
+    payload = f"wheel for {platform}".encode()
+    digest = hashlib.sha256(payload).hexdigest()
+    recorded = "0" * 64 if lie else digest
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr(wheel, payload)
+        archive.writestr("evidence/wheels.sha256", f"# sums\n{recorded}  {wheel}\n")
+        archive.writestr("evidence/python-tested-commit.txt", source + "\n")
+        archive.writestr("evidence/core-commit.txt", core + "\n")
+        archive.writestr("evidence/wheel-build-profile.txt", profile + "\n")
+    return buffer.getvalue(), digest
+
+
+class FakeGitHub:
+    """Routes the handful of endpoints the orchestrator reads and writes."""
+
+    def __init__(self):
+        self.routes: dict[str, object] = {}
+        self.blobs: dict[str, bytes] = {}
+        self.posts: list[tuple[str, dict]] = []
+        self.tags: dict[str, dict] = {}
+        self.run_status = "completed"
+        self.run_conclusion = "success"
+
+    def get(self, path):
+        if path in self.routes:
+            value = self.routes[path]
+            if isinstance(value, Exception):
+                raise value
+            return copy.deepcopy(value)
+        if "/git/ref/tags/" in path:
+            name = path.rsplit("/", 1)[1]
+            if name not in self.tags:
+                raise o.NotFound(path)
+            return {"object": {"type": "tag", "sha": f"obj-{name}"}}
+        if "/git/tags/obj-" in path:
+            return self.tags[path.rsplit("obj-", 1)[1]]
+        if "/actions/workflows/publish.yml/runs" in path:
+            dispatched = [b for p, b in self.posts if p.endswith("/dispatches")]
+            if not dispatched:
+                return {"workflow_runs": []}
+            return {"workflow_runs": [{"id": 900, "created_at": "2999-01-01T00:00:00Z",
+                                       "display_title": f"Orchestrated release of v0.0.3b2 ({RUN})"}]}
+        if path.endswith("/actions/runs/900"):
+            return {"status": self.run_status, "conclusion": self.run_conclusion, "html_url": "u"}
+        raise AssertionError(f"unexpected GET {path}")
+
+    def post(self, path, body):
+        self.posts.append((path, body))
+        if path.endswith("/git/tags"):
+            self.tags[body["tag"]] = {"message": body["message"], "object": {"sha": body["object"]}}
+            return {"sha": f"obj-{body['tag']}"}
+        return {}
+
+    def download(self, path):
+        return self.blobs[path]
+
+    def raw(self, path):
+        return o.RELEASE_MODE.read_bytes()
+
+
+def ci_run(gh: FakeGitHub, run_id=55, **run_overrides) -> dict:
+    run = {"name": "CI", "event": "push", "head_branch": "release/v0.0.3-rc", "status": "completed",
+           "conclusion": "success", "head_sha": SOURCE, "run_attempt": 1}
+    run.update(run_overrides)
+    gh.routes[f"repos/{REPO}/actions/runs/{run_id}"] = run
+    gh.routes[f"repos/{REPO}/actions/runs/{run_id}/jobs?per_page=100"] = {
+        "jobs": [{"name": f"Python full suite ({p})", "conclusion": "success"} for p in WHEEL_TAG]}
+    artifacts, digests = [], {}
+    for index, platform in enumerate(WHEEL_TAG):
+        blob, digest = evidence(platform)
+        artifact_id = 1000 + index
+        gh.blobs[f"repos/{REPO}/actions/artifacts/{artifact_id}/zip"] = blob
+        artifacts.append({"id": artifact_id, "name": f"candidate-evidence-{platform}-1", "expired": False,
+                          "digest": "sha256:" + hashlib.sha256(blob).hexdigest()})
+        gh.routes[f"repos/{REPO}/actions/artifacts/{artifact_id}"] = {
+            "name": f"candidate-evidence-{platform}-1", "expired": False,
+            "workflow_run": {"id": run_id, "head_sha": SOURCE}}
+        digests[platform] = digest
+    gh.routes[f"repos/{REPO}/actions/runs/{run_id}/artifacts?per_page=100"] = {"artifacts": artifacts}
+    return digests
+
+
+def releasable(gh: FakeGitHub) -> dict:
+    ci_run(gh)
+    pinned = package()
+    pinned["pins"], _ = o.PypiWheels.pin(gh, pinned, 55)
+    gh.routes[f"repos/{REPO}/commits/main"] = {"sha": HEAD}
+    gh.routes[f"repos/{REPO}/git/commits/{HEAD}"] = {"tree": {"sha": TREE}}
+    gh.routes[f"repos/{REPO}/git/commits/{SOURCE}"] = {"tree": {"sha": TREE}}
+    return pinned
+
+
+def never_published(url):
+    return None
+
+
+class PinTest(unittest.TestCase):
+    def test_pins_the_four_wheels_their_own_evidence_recorded(self):
+        gh = FakeGitHub()
+        digests = ci_run(gh)
+        pins, notes = o.PypiWheels.pin(gh, package(), 55)
+        self.assertEqual(pins["run_id"], 55)
+        self.assertEqual(pins["source_sha"], SOURCE)
+        self.assertEqual(pins["core_sha"], CORE)
+        self.assertEqual({p: w["sha256"] for p, w in pins["wheels"].items()}, digests)
+        self.assertEqual(len(notes), 5)
+
+    def test_refuses_a_run_that_did_not_test_the_release_branch(self):
+        for overrides in ({"head_branch": "main"}, {"event": "pull_request"}, {"conclusion": "failure"},
+                          {"name": "Something else"}):
+            gh = FakeGitHub()
+            ci_run(gh, **overrides)
+            with self.assertRaises(o.ReleaseError):
+                o.PypiWheels.pin(gh, package(), 55)
+
+    def test_refuses_a_wheel_whose_evidence_records_another_hash(self):
+        gh = FakeGitHub()
+        ci_run(gh)
+        blob, _ = evidence("macos-latest", lie=True)
+        gh.blobs[f"repos/{REPO}/actions/artifacts/1001/zip"] = blob
+        listing = gh.routes[f"repos/{REPO}/actions/runs/55/artifacts?per_page=100"]
+        listing["artifacts"][1]["digest"] = "sha256:" + hashlib.sha256(blob).hexdigest()
+        with self.assertRaisesRegex(o.ReleaseError, "evidence recorded"):
+            o.PypiWheels.pin(gh, package(), 55)
+
+    def test_refuses_an_archive_that_is_not_the_bytes_github_recorded(self):
+        gh = FakeGitHub()
+        ci_run(gh)
+        gh.routes[f"repos/{REPO}/actions/runs/55/artifacts?per_page=100"]["artifacts"][0]["digest"] = "sha256:" + "0" * 64
+        with self.assertRaisesRegex(o.ReleaseError, "recorded digest"):
+            o.PypiWheels.pin(gh, package(), 55)
+
+    def test_refuses_platforms_built_from_different_cores(self):
+        gh = FakeGitHub()
+        ci_run(gh)
+        blob, _ = evidence("windows-11-arm", core="d" * 40)
+        gh.blobs[f"repos/{REPO}/actions/artifacts/1003/zip"] = blob
+        gh.routes[f"repos/{REPO}/actions/runs/55/artifacts?per_page=100"]["artifacts"][3]["digest"] = (
+            "sha256:" + hashlib.sha256(blob).hexdigest())
+        with self.assertRaisesRegex(o.ReleaseError, "different core"):
+            o.PypiWheels.pin(gh, package(), 55)
+
+
+class ReleaseTest(unittest.TestCase):
+    def run_release(self, gh, pinned, dry_run=False, fetch=never_published):
+        said = []
+        o.release_package(gh, pinned, RUN, dry_run, said.append, sleep=lambda s: None, fetch=fetch)
+        return said
+
+    def test_tags_annotated_then_dispatches_publish_with_every_pin_as_an_input(self):
+        gh = FakeGitHub()
+        pinned = releasable(gh)
+        served = []
+
+        def pypi(url):
+            served.append(url)
+            if len(served) == 1:
+                return None
+            return {"urls": [{"packagetype": "bdist_wheel", "digests": {"sha256": w["sha256"]}}
+                             for w in pinned["pins"]["wheels"].values()]}
+
+        said = self.run_release(gh, pinned, fetch=pypi)
+        paths = [p for p, _ in gh.posts]
+        self.assertEqual(paths, [f"repos/{REPO}/git/tags", f"repos/{REPO}/git/refs",
+                                 f"repos/{REPO}/actions/workflows/publish.yml/dispatches"])
+        tag = gh.posts[0][1]
+        self.assertEqual((tag["tag"], tag["object"], tag["type"]), ("v0.0.3b2", HEAD, "commit"))
+        self.assertIn(f"\nRelease-Orchestrator: {RUN}\n", tag["message"])
+        dispatch = gh.posts[2][1]
+        self.assertEqual(dispatch["ref"], "v0.0.3b2")
+        inputs = dispatch["inputs"]
+        self.assertEqual(inputs["dry_run"], "false")
+        self.assertEqual(inputs["orchestrator_run"], RUN)
+        self.assertEqual(inputs["candidate_run_id"], "55")
+        self.assertEqual(inputs["candidate_source_sha"], SOURCE)
+        self.assertEqual(inputs["candidate_core_sha"], CORE)
+        self.assertEqual(json.loads(inputs["candidate_wheels_json"]), pinned["pins"]["wheels"])
+        self.assertTrue(set(o.PypiWheels.required_inputs) <= set(inputs))
+        self.assertIn("published", said[-1])
+
+    def test_a_rehearsal_tags_nothing_and_runs_on_the_branch(self):
+        gh = FakeGitHub()
+        pinned = releasable(gh)
+        said = self.run_release(gh, pinned, dry_run=True)
+        self.assertEqual([p for p, _ in gh.posts], [f"repos/{REPO}/actions/workflows/publish.yml/dispatches"])
+        self.assertEqual(gh.posts[0][1]["ref"], "main")
+        self.assertEqual(gh.posts[0][1]["inputs"]["dry_run"], "true")
+        self.assertIn("rehearsal passed", said[-1])
+
+    def test_refuses_a_branch_whose_tree_is_not_the_reviewed_one(self):
+        gh = FakeGitHub()
+        pinned = releasable(gh)
+        gh.routes[f"repos/{REPO}/git/commits/{HEAD}"] = {"tree": {"sha": "f" * 40}}
+        with self.assertRaisesRegex(o.ReleaseError, "reviewed tree"):
+            self.run_release(gh, pinned)
+        self.assertEqual(gh.posts, [])
+
+    def test_leaves_a_repo_release_tag_to_its_own_tag_push(self):
+        gh = FakeGitHub()
+        pinned = releasable(gh)
+        gh.tags["v0.0.3b2"] = {"message": "v0.0.3b2\n", "object": {"sha": HEAD}}
+        with self.assertRaisesRegex(o.ReleaseError, "repo release"):
+            self.run_release(gh, pinned)
+        self.assertEqual(gh.posts, [])
+
+    def test_resumes_on_its_own_tag_without_retagging(self):
+        gh = FakeGitHub()
+        pinned = releasable(gh)
+        gh.tags["v0.0.3b2"] = {"message": o.tag_message(pinned, RUN), "object": {"sha": HEAD}}
+        self.run_release(gh, pinned, dry_run=True)
+        self.assertEqual([p for p, _ in gh.posts], [f"repos/{REPO}/actions/workflows/publish.yml/dispatches"])
+        self.assertEqual(gh.posts[0][1]["ref"], "v0.0.3b2")
+
+    def test_skips_a_version_the_registry_already_serves_with_the_pinned_bytes(self):
+        gh = FakeGitHub()
+        pinned = releasable(gh)
+        served = {"urls": [{"packagetype": "bdist_wheel", "digests": {"sha256": w["sha256"]}}
+                           for w in pinned["pins"]["wheels"].values()]}
+        said = self.run_release(gh, pinned, fetch=lambda url: served)
+        self.assertEqual(gh.posts, [])
+        self.assertIn("already published", said[0])
+
+    def test_refuses_when_the_registry_serves_other_bytes(self):
+        gh = FakeGitHub()
+        pinned = releasable(gh)
+        other = {"urls": [{"packagetype": "bdist_wheel", "digests": {"sha256": "9" * 64}}]}
+        with self.assertRaisesRegex(o.ReleaseError, "different wheels"):
+            self.run_release(gh, pinned, fetch=lambda url: other)
+
+    def test_a_failed_publish_run_stops_the_release(self):
+        gh = FakeGitHub()
+        pinned = releasable(gh)
+        gh.run_conclusion = "failure"
+        with self.assertRaisesRegex(o.ReleaseError, "ended failure"):
+            self.run_release(gh, pinned)
+
+    def test_refuses_a_package_without_the_shared_release_mode_script(self):
+        gh = FakeGitHub()
+        pinned = releasable(gh)
+        gh.raw = lambda path: b"# an older script\n"
+        with self.assertRaisesRegex(o.ReleaseError, "differs"):
+            self.run_release(gh, pinned)
+
+    def test_refuses_an_expired_pin(self):
+        gh = FakeGitHub()
+        pinned = releasable(gh)
+        gh.routes[f"repos/{REPO}/actions/artifacts/1002"]["expired"] = True
+        with self.assertRaisesRegex(o.ReleaseError, "expired"):
+            self.run_release(gh, pinned)
+
+
+class ManifestTest(unittest.TestCase):
+    def test_the_committed_manifest_is_valid(self):
+        o.load()
+
+    def test_rejects_a_tag_that_is_not_the_version(self):
+        data = {"release": "x", "packages": [package(tag="v9.9.9")]}
+        with self.assertRaisesRegex(o.ReleaseError, "tag must be"):
+            o.check(data)
+
+    def test_rejects_repositories_outside_the_estate(self):
+        data = {"release": "x", "packages": [package(repo="someone/else")]}
+        with self.assertRaisesRegex(o.ReleaseError, "buchochelliq-labs"):
+            o.check(data)
+
+    def test_release_requires_a_run_of_this_repository(self):
+        self.assertEqual(o.main(["release", "--orchestrator-run", "https://example.com/x"], gh=FakeGitHub()), 1)
+
+    def test_the_shared_release_mode_script_is_the_one_downstream_runs(self):
+        # Downstream copies must be byte-identical (release_mode_matches). Guard this copy's
+        # contract: the trailer it reads is the one this program writes.
+        text = o.RELEASE_MODE.read_text()
+        self.assertIn('ORCHESTRATOR = "buchochelliq-labs/intentumdiff-release"', text)
+        self.assertIn("Release-Orchestrator:", text)
+        self.assertRegex(o.tag_message(package(), RUN), o.TRAILER)
+
+
+if __name__ == "__main__":
+    unittest.main()

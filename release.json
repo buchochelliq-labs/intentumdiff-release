@@ -1,0 +1,17 @@
+{
+  "release": "0.0.3b2",
+  "packages": [
+    {
+      "name": "intentumdiff-python",
+      "repo": "buchochelliq-labs/intentumdiff-python",
+      "kind": "pypi-wheels",
+      "distribution": "intentumdiff-python",
+      "version": "0.0.3b2",
+      "tag": "v0.0.3b2",
+      "branch": "main",
+      "rc_branch": "release/v0.0.3-rc",
+      "workflow": "publish.yml",
+      "pins": null
+    }
+  ]
+}
