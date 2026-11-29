@@ -19,10 +19,11 @@ the tag and by the run name:
 | Publish run name | `Release v0.0.3b2` | `Orchestrated release of v0.0.3b2 (<run URL>)` |
 | The tag's own push | publishes | does nothing (`deferred`), so one tag cannot publish twice |
 
-Each package decides with `scripts/release_mode.py`, the same file as
-[`scripts/release_mode.py`](scripts/release_mode.py) here. A release refuses a package whose
-copy differs, because that package could not tell the two apart. It also refuses to touch a
-tag that already exists as a repo release.
+This repository owns the decision and every pin. Each package's `publish.yml` only reads the
+tag's marker, in the shell step [`scripts/release_mode_step.sh`](scripts/release_mode_step.sh),
+embedded verbatim (it declares `intentumdiff-release-contract: 1`). A release refuses a package
+whose step differs, because that package could not tell the two apart. It also refuses to touch
+a tag that already exists as a repo release.
 
 ## Releasing
 
@@ -63,7 +64,7 @@ tag that already exists as a repo release.
    - **Metadata: read**.
 
    It needs no webhook. Tags it creates trigger workflows, unlike tags made with
-   `GITHUB_TOKEN`; `release_mode.py` defers those runs.
+   `GITHUB_TOKEN`; the release-mode step defers those runs.
 2. **A `release` environment** in this repository, with you as required reviewer. Every
    run waits for approval, rehearsals included. Put in it:
    - `RELEASE_APP_CLIENT_ID`: the App's client ID (`Iv…`), as a variable or a secret;

@@ -2,6 +2,11 @@
 from __future__ import annotations
 
 import copy
+import os
+import re
+import shutil
+import subprocess
+import tempfile
 import hashlib
 import io
 import json
@@ -44,6 +49,14 @@ def evidence(platform: str, *, source=SOURCE, core=CORE, profile="release", lie=
         archive.writestr("evidence/core-commit.txt", core + "\n")
         archive.writestr("evidence/wheel-build-profile.txt", profile + "\n")
     return buffer.getvalue(), digest
+
+
+def embedding_workflow(step: str | None = None) -> str:
+    """A publish.yml that embeds the release-mode step, as the package repositories do."""
+    body = step if step is not None else o.RELEASE_MODE_STEP.read_text()
+    run = "".join(("          " + line) if line.strip() else "\n" for line in body.splitlines(True))
+    return ("jobs:\n  mode:\n    steps:\n      - name: Read the tag's Release-Orchestrator marker\n"
+            "        id: mode\n        run: |\n" + run + "  promote:\n    steps: []\n")
 
 
 class FakeGitHub:
@@ -91,7 +104,7 @@ class FakeGitHub:
         return self.blobs[path]
 
     def raw(self, path):
-        return o.RELEASE_MODE.read_bytes()
+        return embedding_workflow().encode()
 
 
 def ci_run(gh: FakeGitHub, run_id=55, **run_overrides) -> dict:
@@ -270,10 +283,17 @@ class ReleaseTest(unittest.TestCase):
         with self.assertRaisesRegex(o.ReleaseError, "ended failure"):
             self.run_release(gh, pinned)
 
-    def test_refuses_a_package_without_the_shared_release_mode_script(self):
+    def test_refuses_a_package_without_the_release_mode_step(self):
         gh = FakeGitHub()
         pinned = releasable(gh)
-        gh.raw = lambda path: b"# an older script\n"
+        gh.raw = lambda path: b"jobs: {}\n"
+        with self.assertRaisesRegex(o.ReleaseError, "intentumdiff-release-contract"):
+            self.run_release(gh, pinned)
+
+    def test_refuses_a_package_whose_release_mode_step_drifted(self):
+        gh = FakeGitHub()
+        pinned = releasable(gh)
+        gh.raw = lambda path: embedding_workflow(o.RELEASE_MODE_STEP.read_text() + "echo extra\n").encode()
         with self.assertRaisesRegex(o.ReleaseError, "differs"):
             self.run_release(gh, pinned)
 
@@ -302,18 +322,12 @@ class ManifestTest(unittest.TestCase):
     def test_release_requires_a_run_of_this_repository(self):
         self.assertEqual(o.main(["release", "--orchestrator-run", "https://example.com/x"], gh=FakeGitHub()), 1)
 
-    def test_the_shared_release_mode_script_is_the_one_downstream_runs(self):
-        # Downstream copies must be byte-identical (release_mode_matches). Guard this copy's
-        # contract: the trailer it reads is the one this program writes.
-        text = o.RELEASE_MODE.read_text()
-        self.assertIn('ORCHESTRATOR = "buchochelliq-labs/intentumdiff-release"', text)
-        self.assertIn("Release-Orchestrator:", text)
+    def test_the_step_reads_the_trailer_this_program_writes(self):
+        text = o.RELEASE_MODE_STEP.read_text()
+        self.assertIn(o.CONTRACT, text)
+        self.assertIn("buchochelliq-labs/intentumdiff-release/actions/runs", text)
         self.assertRegex(o.tag_message(package(), RUN), o.TRAILER)
-
-
-if __name__ == "__main__":
-    unittest.main()
-
+        self.assertEqual(o.workflow_step(embedding_workflow()), text)
 
 VSCODE = "buchochelliq-labs/intentumdiff-vscode"
 
@@ -390,3 +404,58 @@ class VsixPinTest(unittest.TestCase):
         pins = {"run_id": 1, "artifact_id": 2, "sha256": "a" * 64, "source_sha": SOURCE}
         with self.assertRaisesRegex(o.ReleaseError, "media_artifact_id"):
             o.Vsix.check_pins("intentumdiff-vscode", pins)
+
+
+@unittest.skipIf(shutil.which("bash") is None, "bash runs the release-mode step")
+class ReleaseModeStepTest(unittest.TestCase):
+    """scripts/release_mode_step.sh, the only release logic a package repository carries."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        (self.tmp / "bin").mkdir()
+        gh = self.tmp / "bin" / "gh"
+        gh.write_text("""#!/bin/bash
+case "$2" in
+  */git/ref/tags/*) case "$TAGKIND" in light) echo "commit abc";; *) echo "tag obj1";; esac;;
+  */git/tags/obj1) case "$TAGKIND" in
+    ours) printf 'x\\n\\nRelease-Orchestrator: https://github.com/buchochelliq-labs/intentumdiff-release/actions/runs/9\\n';;
+    foreign) printf 'Release-Orchestrator: https://github.com/someone/else/actions/runs/1\\n';; esac;;
+esac
+""")
+        gh.chmod(0o755)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def mode(self, **env):
+        full = {"PATH": f"{self.tmp / 'bin'}:{os.environ['PATH']}", "GITHUB_OUTPUT": str(self.tmp / "out"),
+                "GITHUB_STEP_SUMMARY": str(self.tmp / "summary"), "REPOSITORY": "o/r",
+                "REF": "refs/tags/v1.0.0", "REF_NAME": "v1.0.0", **env}
+        result = subprocess.run(["bash", str(o.RELEASE_MODE_STEP)], env=full, capture_output=True, text=True)
+        if result.returncode != 0:
+            return "error"
+        return re.search(r"release mode: (\S+)", result.stdout).group(1)
+
+    def test_every_mode_and_refusal(self):
+        dispatch = {"EVENT_NAME": "workflow_dispatch"}
+        cases = {
+            "repo": self.mode(EVENT_NAME="push", TAGKIND="light"),
+            "deferred": self.mode(EVENT_NAME="push", TAGKIND="ours"),
+            "none": self.mode(EVENT_NAME="push", TAGKIND="light", REF="refs/heads/main", REF_NAME="main"),
+            "orchestrated": self.mode(**dispatch, TAGKIND="ours", DRY_RUN="false", ORCHESTRATOR_RUN=RUN),
+            "orchestrated-dry-run": self.mode(**dispatch, TAGKIND="light", DRY_RUN="true", ORCHESTRATOR_RUN=RUN,
+                                              REF="refs/heads/main", REF_NAME="main"),
+            "rehearsal": self.mode(**dispatch, TAGKIND="light", DRY_RUN="false"),
+        }
+        self.assertEqual(cases, {k: k for k in cases})
+        self.assertEqual(self.mode(**dispatch, TAGKIND="light", DRY_RUN="false", DISPATCH_PUBLISHES_FROM_TAG="true"), "repo")
+        self.assertEqual(self.mode(**dispatch, TAGKIND="light", DRY_RUN="true", DISPATCH_PUBLISHES_FROM_TAG="true"), "rehearsal")
+        self.assertEqual(self.mode(EVENT_NAME="pull_request", TAGKIND="light", REF="refs/pull/1/merge", REF_NAME="1/merge"), "none")
+
+    def test_refusals(self):
+        dispatch = {"EVENT_NAME": "workflow_dispatch", "DRY_RUN": "false"}
+        for env in ({"EVENT_NAME": "push", "TAGKIND": "foreign"},
+                    {**dispatch, "TAGKIND": "light", "ORCHESTRATOR_RUN": RUN},
+                    {**dispatch, "TAGKIND": "ours", "ORCHESTRATOR_RUN": "https://github.com/someone/else/actions/runs/1"},
+                    {**dispatch, "TAGKIND": "light", "ORCHESTRATOR_RUN": RUN, "REF": "refs/heads/main", "REF_NAME": "main"}):
+            self.assertEqual(self.mode(**env), "error", env)
