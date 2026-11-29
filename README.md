@@ -20,7 +20,7 @@ the tag and by the run name:
 | The tag's own push | publishes | does nothing (`deferred`), so one tag cannot publish twice |
 
 This repository owns the decision and every pin. Each package's `publish.yml` only reads the
-tag's marker, in the shell step [`scripts/release_mode_step.sh`](scripts/release_mode_step.sh),
+tag's marker, in the shell step [`.github/rab/estate/release_mode_step.sh`](.github/rab/estate/release_mode_step.sh) (print it with `release.py estate step`),
 embedded verbatim (it declares `intentumdiff-release-contract: 1`). A release refuses a package
 whose step differs, because that package could not tell the two apart. It also refuses to touch
 a tag that already exists as a repo release.
@@ -32,7 +32,7 @@ a tag that already exists as a repo release.
 2. **Pin it.** Run this on a machine signed in with `gh auth login`:
 
    ```bash
-   python3 scripts/orchestrate.py pin intentumdiff-python --run <RC CI run ID>
+   python3 .github/rab/scripts/release.py estate pin intentumdiff-python --run <RC CI run ID>
    ```
 
    It refuses a run that did not pass on the release branch, and an artifact whose bytes
@@ -53,7 +53,7 @@ a tag that already exists as a repo release.
    A re-run skips a package that is already published, and reuses a tag this repository
    already created.
 
-`python3 scripts/orchestrate.py plan` shows, read-only, what a release would do.
+`python3 .github/rab/scripts/release.py estate plan` shows, read-only, what a release would do.
 
 ## One-time setup
 
@@ -74,10 +74,15 @@ a tag that already exists as a repo release.
 
 ## Development
 
+The orchestration code and its tests live in rab
+([release-asset-bundle](https://github.com/buchochelliq-labs/release-asset-bundle), `release.py
+estate`). This repository holds the manifest and the gated workflow, with rab installed at a
+pinned tag under `.github/rab/`:
+
 ```bash
-python3 -m unittest discover -s tests -v
-python3 scripts/orchestrate.py check
+python3 .github/rab/scripts/release.py vendored        # the installed rab is the pinned one
+python3 .github/rab/scripts/release.py estate check    # release.json is valid
+python3 .github/rab/scripts/release.py estate plan     # what a release would do, read-only
 ```
 
-Standard library only. GitHub is reached through `gh api`, so the same code runs in Actions
-and locally.
+To move to a newer rab, run its `release.py install` from that tag and commit the result.

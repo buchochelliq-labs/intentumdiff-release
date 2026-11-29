@@ -1,5 +1,6 @@
 name: Release
-# Releases the packages pinned in release.json, in order. Each package publishes through its
+# Releases the packages pinned in release.json, in order, with rab's estate commands
+# (.github/rab, installed at a pinned tag; see .github/rab/manifest.json). Each package publishes through its
 # own publish.yml (PyPI Trusted Publishing, Marketplace tokens), dispatched here on an
 # annotated tag that carries this run's URL (Release-Orchestrator). Nothing is built here.
 run-name: >-
@@ -38,8 +39,9 @@ jobs:
       - name: Validate release.json
         id: manifest
         run: |
-          python3 scripts/orchestrate.py check
-          echo "repositories=$(python3 scripts/orchestrate.py repositories)" >> "$GITHUB_OUTPUT"
+          python3 .github/rab/scripts/release.py vendored
+          python3 .github/rab/scripts/release.py estate check
+          echo "repositories=$(python3 .github/rab/scripts/release.py estate repositories)" >> "$GITHUB_OUTPUT"
 
       # The release App may tag and dispatch workflows in exactly the repositories that
       # release.json names, for the length of this job.
@@ -63,7 +65,7 @@ jobs:
           PACKAGE: ${{ inputs.package }}
         run: |
           set -euo pipefail
-          args=(release --orchestrator-run "$ORCHESTRATOR_RUN")
+          args=(estate release --orchestrator-run "$ORCHESTRATOR_RUN")
           [ "$DRY_RUN" = "true" ] && args+=(--dry-run)
           [ -n "$PACKAGE" ] && args+=(--package "$PACKAGE")
-          python3 scripts/orchestrate.py "${args[@]}"
+          python3 .github/rab/scripts/release.py "${args[@]}"
