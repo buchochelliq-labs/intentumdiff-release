@@ -64,7 +64,7 @@ tag that already exists as a repo release.
    `GITHUB_TOKEN`; `release_mode.py` defers those runs.
 2. **A `release` environment** in this repository, with you as required reviewer. Every
    run waits for approval, rehearsals included. Put in it:
-   - variable `RELEASE_APP_CLIENT_ID`: the App's client ID;
+   - `RELEASE_APP_CLIENT_ID`: the App's client ID (`Iv…`), as a variable or a secret;
    - secret `RELEASE_APP_PRIVATE_KEY`: a private key generated for the App.
 3. **If a package repository protects `v*` tags** with a ruleset, allow the App to create
    them.
