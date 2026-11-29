@@ -11,7 +11,29 @@
       "branch": "main",
       "rc_branch": "release/v0.0.3-rc",
       "workflow": "publish.yml",
-      "pins": null
+      "pins": {
+        "run_id": 46212183468,
+        "source_sha": "04285041a4f399cd274d78965bf6530add140ff3",
+        "core_sha": "97bb60cf98e4155c2a7e5fec6404432a89c4aede",
+        "wheels": {
+          "ubuntu-latest": {
+            "id": 15291472606,
+            "sha256": "af0358a96a58a5c54b5f4daa105ecbc1343c35e5322cb5cf8595a13c4adbe29c"
+          },
+          "macos-latest": {
+            "id": 15291732497,
+            "sha256": "b561f991138326415e31826a3b305b870a29ddd4003547bbb236c8366fd45994"
+          },
+          "windows-latest": {
+            "id": 15292957536,
+            "sha256": "5c1d0f2840980e4e689ad6231f15a42511f881617a673e9da35e31ffe37ca7f2"
+          },
+          "windows-11-arm": {
+            "id": 15292226295,
+            "sha256": "0bf78d0896abb257ed340de234282f88c40316622ff823343d32dac9fa787f47"
+          }
+        }
+      }
     }
   ]
 }
