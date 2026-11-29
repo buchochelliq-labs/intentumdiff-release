@@ -15,10 +15,10 @@ dispatches that workflow with every pin as an input.
 
 An orchestrated release is told apart from a repo release (a maintainer pushing a tag in
 the package's own repository, which keeps working) by the tag itself: the orchestrator
-creates an *annotated* tag whose message ends in ``Release-Orchestrator: <run URL>``.
-The package's ``scripts/release_mode.py`` reads that line, defers the tag push, and
-publishes from the orchestrator's dispatch instead. Both repositories must carry the same
-``release_mode.py`` as ``scripts/release_mode.py`` here; ``plan`` and ``release`` check.
+creates an *annotated* tag whose message ends in ``Release-Orchestrator: <run URL>``. This
+repository owns that decision and every pin. A package's ``publish.yml`` only reads the
+marker, in the shell step ``scripts/release_mode_step.sh``, which it must embed verbatim
+(``plan`` and ``release`` check), so a binding repository carries no release logic.
 
 GitHub is reached through the GitHub CLI (``gh api``), so the same code runs in Actions
 (``GH_TOKEN`` from the release App) and on a maintainer's machine (``gh auth login``).
@@ -43,7 +43,9 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "release.json"
-RELEASE_MODE = ROOT / "scripts" / "release_mode.py"
+RELEASE_MODE_STEP = ROOT / "scripts" / "release_mode_step.sh"
+CONTRACT = "intentumdiff-release-contract: 1"
+STEP_NAME = "name: Read the tag's Release-Orchestrator marker"
 ORCHESTRATOR = "buchochelliq-labs/intentumdiff-release"
 ORCHESTRATOR_RUN = re.compile(
     r"^https://github\.com/" + re.escape(ORCHESTRATOR) + r"/actions/runs/[0-9]+(?:/attempts/[0-9]+)?$"
@@ -310,7 +312,9 @@ class Vsix:
 
     workflow_name = "Packaged extension real-runtime acceptance"
     artifact_name = "rc-candidate-vsix"
-    required_inputs = ("candidate_run_id", "candidate_artifact_id", "candidate_sha256", "candidate_source_sha")
+    media_name = "rc-release-media"
+    required_inputs = ("candidate_run_id", "candidate_artifact_id", "candidate_sha256", "candidate_source_sha",
+                       "candidate_media_artifact_id", "candidate_media_sha256")
 
     @classmethod
     def check_pins(cls, name: str, pins: dict) -> None:
@@ -318,27 +322,57 @@ class Vsix:
         require(isinstance(pins.get("artifact_id"), int), f"{name}: pins.artifact_id must be an integer")
         require(HEX64.match(str(pins.get("sha256"))) is not None, f"{name}: pins.sha256 must be 64 hex")
         require(HEX40.match(str(pins.get("source_sha"))) is not None, f"{name}: pins.source_sha must be 40 hex")
+        require(isinstance(pins.get("media_artifact_id"), int), f"{name}: pins.media_artifact_id must be an integer")
+        require(HEX64.match(str(pins.get("media_sha256"))) is not None, f"{name}: pins.media_sha256 must be 64 hex")
+
+    @classmethod
+    def media(cls, gh: GitHub, package: dict, artifacts: list[dict], run: dict, vsix_sha256: str) -> tuple[dict, str]:
+        """The run's rc-release-media: built by build_release_media.py from this candidate's captures."""
+        artifact = one_artifact(artifacts, cls.media_name, package["name"])
+        archive = fetch_archive(gh, package["repo"], artifact)
+        require("manifest.json" in archive.namelist(), f"{package['name']}: release media has no manifest.json")
+        manifest = json.loads(archive.read("manifest.json"))
+        require(manifest.get("schema_version") == 2 and manifest.get("status") == "captured"
+                and manifest.get("generated_by") == "scripts/build_release_media.py",
+                f"{package['name']}: release media was not built by build_release_media.py")
+        require(manifest.get("extension_version") == package["version"], f"{package['name']}: release media is for another version")
+        require(manifest.get("commit") == run["head_sha"], f"{package['name']}: release media is for another commit")
+        require(manifest.get("vsix_sha256") == vsix_sha256, f"{package['name']}: release media was captured from another VSIX")
+        require(manifest.get("workflow_run") == run["id"], f"{package['name']}: release media is from another run")
+        for entry in manifest.get("screenshots") or []:
+            name = entry.get("screenshot_path", "")
+            require(name in archive.namelist() and hashlib.sha256(archive.read(name)).hexdigest() == entry.get("sha256"),
+                    f"{package['name']}: release media {name!r} differs from its manifest")
+        require(manifest.get("screenshots"), f"{package['name']}: release media has no screenshots")
+        digest = (artifact.get("digest") or "").split(":", 1)[-1]
+        require(HEX64.match(digest) is not None, f"{package['name']}: GitHub records no digest for the release media")
+        return ({"media_artifact_id": int(artifact["id"]), "media_sha256": digest},
+                f"release media: artifact {artifact['id']}, {len(manifest['screenshots'])} surfaces, sha256 {digest[:12]} (look at them before merging the pin)")
 
     @classmethod
     def pin(cls, gh: GitHub, package: dict, run_id: int) -> tuple[dict, list[str]]:
         repo, version = package["repo"], package["version"]
         run = successful_run(gh, package, run_id, cls.workflow_name)
-        artifact = one_artifact(run_artifacts(gh, repo, run_id), cls.artifact_name, package["name"])
+        artifacts = run_artifacts(gh, repo, run_id)
+        artifact = one_artifact(artifacts, cls.artifact_name, package["name"])
         archive = fetch_archive(gh, repo, artifact)
         found = [n for n in archive.namelist() if n.endswith(".vsix")]
         expected = f"{package.get('vsix_name', 'intentumdiff')}-{version}.vsix"
         require(found == [expected], f"{package['name']}: expected exactly {expected}, found {found}")
         digest = hashlib.sha256(archive.read(expected)).hexdigest()
-        pins = {"run_id": run_id, "artifact_id": int(artifact["id"]), "sha256": digest, "source_sha": run["head_sha"]}
+        media, media_note = cls.media(gh, package, artifacts, run, digest)
+        pins = {"run_id": run_id, "artifact_id": int(artifact["id"]), "sha256": digest, "source_sha": run["head_sha"], **media}
         cls.check_pins(package["name"], pins)
         return pins, [f"run {run_id} ({run.get('head_branch')} at {run['head_sha'][:12]})",
-                      f"artifact {artifact['id']} {expected} sha256 {digest[:12]}"]
+                      f"artifact {artifact['id']} {expected} sha256 {digest[:12]}", media_note]
 
     @classmethod
     def verify_alive(cls, gh: GitHub, package: dict) -> None:
         pins = package["pins"]
         artifact_alive(gh, package["repo"], pins["artifact_id"], pins["run_id"], pins["source_sha"],
                        re.escape(cls.artifact_name))
+        artifact_alive(gh, package["repo"], pins["media_artifact_id"], pins["run_id"], pins["source_sha"],
+                       re.escape(cls.media_name))
 
     @classmethod
     def inputs(cls, package: dict) -> dict:
@@ -348,6 +382,8 @@ class Vsix:
             "candidate_artifact_id": str(pins["artifact_id"]),
             "candidate_sha256": pins["sha256"],
             "candidate_source_sha": pins["source_sha"],
+            "candidate_media_artifact_id": str(pins["media_artifact_id"]),
+            "candidate_media_sha256": pins["media_sha256"],
         }
 
     @classmethod
@@ -394,15 +430,42 @@ def tree_of(gh: GitHub, repo: str, commit: str) -> str:
     return gh.get(f"repos/{repo}/git/commits/{commit}")["tree"]["sha"]
 
 
+def workflow_step(workflow: str) -> str:
+    """The release-mode step's shell, as a workflow embeds it (dedented ``run: |`` block)."""
+    lines = workflow.splitlines()
+    at = next((i for i, line in enumerate(lines) if line.strip().endswith(STEP_NAME)), None)
+    require(at is not None, "no release-mode step")
+    run = next((i for i in range(at + 1, len(lines)) if lines[i].strip() == "run: |"), None)
+    require(run is not None, "release-mode step has no run block")
+    indent = len(lines[run + 1]) - len(lines[run + 1].lstrip())
+    body = []
+    for line in lines[run + 1:]:
+        if line.strip() and not line.startswith(" " * indent):
+            break
+        body.append(line[indent:])
+    while body and not body[-1].strip():
+        body.pop()
+    return "\n".join(body) + "\n"
+
+
 def release_mode_matches(gh: GitHub, package: dict, ref: str) -> None:
-    """The package must run the same release_mode.py, or it cannot tell an orchestrated tag."""
+    """The package's publish.yml must embed this repository's release-mode step, verbatim.
+
+    That step reads the Release-Orchestrator line on the tag; without it the package cannot
+    tell an orchestrated release from a repo release, so its tag push would publish too.
+    """
     try:
-        theirs = gh.raw(f"repos/{package['repo']}/contents/scripts/release_mode.py?ref={ref}")
+        workflow = gh.raw(f"repos/{package['repo']}/contents/.github/workflows/{package['workflow']}?ref={ref}").decode()
     except NotFound:
-        raise ReleaseError(f"{package['name']}: {ref} has no scripts/release_mode.py, so it cannot "
-                           "tell an orchestrated release from a repo release; land it there first") from None
-    require(theirs == RELEASE_MODE.read_bytes(),
-            f"{package['name']}: scripts/release_mode.py at {ref} differs from this repository's copy")
+        raise ReleaseError(f"{package['name']}: {ref} has no {package['workflow']}") from None
+    require(CONTRACT in workflow, f"{package['name']}: {package['workflow']} at {ref} does not declare {CONTRACT!r}; "
+            "land the release-mode step there first")
+    try:
+        step = workflow_step(workflow)
+    except ReleaseError as error:
+        raise ReleaseError(f"{package['name']}: {package['workflow']} at {ref}: {error}") from None
+    require(step == RELEASE_MODE_STEP.read_text(),
+            f"{package['name']}: the release-mode step in {package['workflow']} at {ref} differs from scripts/release_mode_step.sh")
 
 
 def plan_package(gh: GitHub, package: dict) -> dict:
