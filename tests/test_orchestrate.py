@@ -313,3 +313,80 @@ class ManifestTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+VSCODE = "buchochelliq-labs/intentumdiff-vscode"
+
+
+def vscode_package(**overrides) -> dict:
+    base = {"name": "intentumdiff-vscode", "repo": VSCODE, "kind": "vsix", "version": "0.0.4", "tag": "v0.0.4",
+            "branch": "main", "rc_branch": "release/v0.0.3-rc", "workflow": "publish.yml",
+            "open_vsx": "buchochelliq-labs/intentumdiff", "pins": None}
+    base.update(overrides)
+    return base
+
+
+def zipped(files: dict[str, bytes]) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for name, data in files.items():
+            archive.writestr(name, data)
+    return buffer.getvalue()
+
+
+def acceptance_run(gh: FakeGitHub, *, media_overrides=None, run_id=66) -> str:
+    vsix = b"the reviewed vsix"
+    vsix_sha = hashlib.sha256(vsix).hexdigest()
+    png = b"\x89PNG fake surface"
+    manifest = {"schema_version": 2, "generated_by": "scripts/build_release_media.py", "status": "captured",
+                "extension_version": "0.0.4", "commit": SOURCE, "vsix_sha256": vsix_sha, "workflow_run": run_id,
+                "screenshots": [{"surface": "review", "screenshot_path": "intentumdiff-vscode-review.png",
+                                 "sha256": hashlib.sha256(png).hexdigest()}]}
+    manifest.update(media_overrides or {})
+    blobs = {2001: zipped({"intentumdiff-0.0.4.vsix": vsix, "candidate-vsix.sha256": b"x"}),
+             2002: zipped({"manifest.json": json.dumps(manifest).encode(), "intentumdiff-vscode-review.png": png})}
+    gh.routes[f"repos/{VSCODE}/actions/runs/{run_id}"] = {
+        "id": run_id, "name": "Packaged extension real-runtime acceptance", "event": "push",
+        "head_branch": "release/v0.0.3-rc", "status": "completed", "conclusion": "success", "head_sha": SOURCE}
+    gh.routes[f"repos/{VSCODE}/actions/runs/{run_id}/jobs?per_page=100"] = {"jobs": [{"name": "acceptance", "conclusion": "success"}]}
+    artifacts = []
+    for artifact_id, name in ((2001, "rc-candidate-vsix"), (2002, "rc-release-media")):
+        gh.blobs[f"repos/{VSCODE}/actions/artifacts/{artifact_id}/zip"] = blobs[artifact_id]
+        artifacts.append({"id": artifact_id, "name": name, "expired": False,
+                          "digest": "sha256:" + hashlib.sha256(blobs[artifact_id]).hexdigest()})
+    gh.routes[f"repos/{VSCODE}/actions/runs/{run_id}/artifacts?per_page=100"] = {"artifacts": artifacts}
+    return vsix_sha
+
+
+class VsixPinTest(unittest.TestCase):
+    def test_pins_the_vsix_and_the_release_media_from_the_same_run(self):
+        gh = FakeGitHub()
+        vsix_sha = acceptance_run(gh)
+        pins, notes = o.Vsix.pin(gh, vscode_package(), 66)
+        self.assertEqual((pins["artifact_id"], pins["sha256"], pins["source_sha"]), (2001, vsix_sha, SOURCE))
+        self.assertEqual(pins["media_artifact_id"], 2002)
+        self.assertRegex(pins["media_sha256"], "^[0-9a-f]{64}$")
+        self.assertIn("release media", notes[-1])
+        inputs = o.Vsix.inputs({**vscode_package(), "pins": pins})
+        self.assertTrue(set(o.Vsix.required_inputs) <= set(inputs))
+        self.assertEqual(inputs["candidate_media_artifact_id"], "2002")
+
+    def test_refuses_media_that_does_not_match_the_candidate(self):
+        for overrides, message in (({"commit": "f" * 40}, "another commit"), ({"vsix_sha256": "0" * 64}, "another VSIX"),
+                                   ({"extension_version": "0.0.3"}, "another version"), ({"workflow_run": 1}, "another run"),
+                                   ({"status": "approved"}, "build_release_media")):
+            gh = FakeGitHub()
+            acceptance_run(gh, media_overrides=overrides)
+            with self.assertRaisesRegex(o.ReleaseError, message):
+                o.Vsix.pin(gh, vscode_package(), 66)
+
+    def test_refuses_media_whose_images_differ_from_its_manifest(self):
+        gh = FakeGitHub()
+        acceptance_run(gh, media_overrides={"screenshots": [{"screenshot_path": "intentumdiff-vscode-review.png", "sha256": "0" * 64}]})
+        with self.assertRaisesRegex(o.ReleaseError, "differs from its manifest"):
+            o.Vsix.pin(gh, vscode_package(), 66)
+
+    def test_a_vsix_pin_without_media_is_invalid(self):
+        pins = {"run_id": 1, "artifact_id": 2, "sha256": "a" * 64, "source_sha": SOURCE}
+        with self.assertRaisesRegex(o.ReleaseError, "media_artifact_id"):
+            o.Vsix.check_pins("intentumdiff-vscode", pins)

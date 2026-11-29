@@ -310,7 +310,9 @@ class Vsix:
 
     workflow_name = "Packaged extension real-runtime acceptance"
     artifact_name = "rc-candidate-vsix"
-    required_inputs = ("candidate_run_id", "candidate_artifact_id", "candidate_sha256", "candidate_source_sha")
+    media_name = "rc-release-media"
+    required_inputs = ("candidate_run_id", "candidate_artifact_id", "candidate_sha256", "candidate_source_sha",
+                       "candidate_media_artifact_id", "candidate_media_sha256")
 
     @classmethod
     def check_pins(cls, name: str, pins: dict) -> None:
@@ -318,27 +320,57 @@ class Vsix:
         require(isinstance(pins.get("artifact_id"), int), f"{name}: pins.artifact_id must be an integer")
         require(HEX64.match(str(pins.get("sha256"))) is not None, f"{name}: pins.sha256 must be 64 hex")
         require(HEX40.match(str(pins.get("source_sha"))) is not None, f"{name}: pins.source_sha must be 40 hex")
+        require(isinstance(pins.get("media_artifact_id"), int), f"{name}: pins.media_artifact_id must be an integer")
+        require(HEX64.match(str(pins.get("media_sha256"))) is not None, f"{name}: pins.media_sha256 must be 64 hex")
+
+    @classmethod
+    def media(cls, gh: GitHub, package: dict, artifacts: list[dict], run: dict, vsix_sha256: str) -> tuple[dict, str]:
+        """The run's rc-release-media: built by build_release_media.py from this candidate's captures."""
+        artifact = one_artifact(artifacts, cls.media_name, package["name"])
+        archive = fetch_archive(gh, package["repo"], artifact)
+        require("manifest.json" in archive.namelist(), f"{package['name']}: release media has no manifest.json")
+        manifest = json.loads(archive.read("manifest.json"))
+        require(manifest.get("schema_version") == 2 and manifest.get("status") == "captured"
+                and manifest.get("generated_by") == "scripts/build_release_media.py",
+                f"{package['name']}: release media was not built by build_release_media.py")
+        require(manifest.get("extension_version") == package["version"], f"{package['name']}: release media is for another version")
+        require(manifest.get("commit") == run["head_sha"], f"{package['name']}: release media is for another commit")
+        require(manifest.get("vsix_sha256") == vsix_sha256, f"{package['name']}: release media was captured from another VSIX")
+        require(manifest.get("workflow_run") == run["id"], f"{package['name']}: release media is from another run")
+        for entry in manifest.get("screenshots") or []:
+            name = entry.get("screenshot_path", "")
+            require(name in archive.namelist() and hashlib.sha256(archive.read(name)).hexdigest() == entry.get("sha256"),
+                    f"{package['name']}: release media {name!r} differs from its manifest")
+        require(manifest.get("screenshots"), f"{package['name']}: release media has no screenshots")
+        digest = (artifact.get("digest") or "").split(":", 1)[-1]
+        require(HEX64.match(digest) is not None, f"{package['name']}: GitHub records no digest for the release media")
+        return ({"media_artifact_id": int(artifact["id"]), "media_sha256": digest},
+                f"release media: artifact {artifact['id']}, {len(manifest['screenshots'])} surfaces, sha256 {digest[:12]} (look at them before merging the pin)")
 
     @classmethod
     def pin(cls, gh: GitHub, package: dict, run_id: int) -> tuple[dict, list[str]]:
         repo, version = package["repo"], package["version"]
         run = successful_run(gh, package, run_id, cls.workflow_name)
-        artifact = one_artifact(run_artifacts(gh, repo, run_id), cls.artifact_name, package["name"])
+        artifacts = run_artifacts(gh, repo, run_id)
+        artifact = one_artifact(artifacts, cls.artifact_name, package["name"])
         archive = fetch_archive(gh, repo, artifact)
         found = [n for n in archive.namelist() if n.endswith(".vsix")]
         expected = f"{package.get('vsix_name', 'intentumdiff')}-{version}.vsix"
         require(found == [expected], f"{package['name']}: expected exactly {expected}, found {found}")
         digest = hashlib.sha256(archive.read(expected)).hexdigest()
-        pins = {"run_id": run_id, "artifact_id": int(artifact["id"]), "sha256": digest, "source_sha": run["head_sha"]}
+        media, media_note = cls.media(gh, package, artifacts, run, digest)
+        pins = {"run_id": run_id, "artifact_id": int(artifact["id"]), "sha256": digest, "source_sha": run["head_sha"], **media}
         cls.check_pins(package["name"], pins)
         return pins, [f"run {run_id} ({run.get('head_branch')} at {run['head_sha'][:12]})",
-                      f"artifact {artifact['id']} {expected} sha256 {digest[:12]}"]
+                      f"artifact {artifact['id']} {expected} sha256 {digest[:12]}", media_note]
 
     @classmethod
     def verify_alive(cls, gh: GitHub, package: dict) -> None:
         pins = package["pins"]
         artifact_alive(gh, package["repo"], pins["artifact_id"], pins["run_id"], pins["source_sha"],
                        re.escape(cls.artifact_name))
+        artifact_alive(gh, package["repo"], pins["media_artifact_id"], pins["run_id"], pins["source_sha"],
+                       re.escape(cls.media_name))
 
     @classmethod
     def inputs(cls, package: dict) -> dict:
@@ -348,6 +380,8 @@ class Vsix:
             "candidate_artifact_id": str(pins["artifact_id"]),
             "candidate_sha256": pins["sha256"],
             "candidate_source_sha": pins["source_sha"],
+            "candidate_media_artifact_id": str(pins["media_artifact_id"]),
+            "candidate_media_sha256": pins["media_sha256"],
         }
 
     @classmethod

@@ -35,8 +35,10 @@ tag that already exists as a repo release.
    ```
 
    It refuses a run that did not pass on the release branch, and an artifact whose bytes
-   are not the ones GitHub and the run's own evidence recorded. Commit `release.json` in a
-   PR; review and merge it.
+   are not the ones GitHub and the run's own evidence recorded. For VS Code it also pins the
+   same run's `rc-release-media`, refusing media for another version, commit, run or VSIX.
+   Look at those images before merging: the pin is the release-media approval. Commit
+   `release.json` in a PR; review and merge it.
 3. **Rehearse.** Run **Actions → Release** with `dry_run` checked. Every package's
    `publish.yml` verifies its pins on `main` (`orchestrated-dry-run`). Nothing is tagged.
 4. **Release.** Run **Release** again with `dry_run` unchecked. For each package in
