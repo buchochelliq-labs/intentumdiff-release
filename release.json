@@ -12,25 +12,25 @@
       "rc_branch": "release/v0.0.3-rc",
       "workflow": "publish.yml",
       "pins": {
-        "run_id": 47414636598,
-        "source_sha": "1131db210461c7171af80793eef375e53605af28",
+        "run_id": 47778368085,
+        "source_sha": "8a2cbf2c03707bd7feae460d91f48429c18ab0d3",
         "core_sha": "1ef6183f4cc90bf874da25e7c7cd2dc71770359b",
         "wheels": {
           "ubuntu-latest": {
-            "id": 15890208296,
-            "sha256": "27ab525192bcc9be059d1a150c03ada59664d7564996b443e2f712d5fe24c945"
+            "id": 16043532632,
+            "sha256": "b77b1b7169b9b10a5cf84a7144240b7036997f322c4fc759ee3ab72b9b1d1eb0"
           },
           "macos-latest": {
-            "id": 15890560069,
-            "sha256": "0c8f48c3366f0960a38b7541eee12235b5827ab9e5cb2f9fa4cc65867f6a5173"
+            "id": 16044626765,
+            "sha256": "528c53e048a56466ba0b9abec51f174e22ad3b735fab2576081094a45fc568d4"
           },
           "windows-latest": {
-            "id": 15890990098,
-            "sha256": "7f5e7d6c6f9420de5f225eb12577627f5fd26c05c4b5fbbfdc75cd9141ecd1bd"
+            "id": 16043573918,
+            "sha256": "c0205ea2c5c2a702c6cd0cfd7e1fe12fc2f5d5ea9cc22399cacafde0169ead8b"
           },
           "windows-11-arm": {
-            "id": 15889288037,
-            "sha256": "bfc3f639e5f79e1b8db627cdd3c1367b626f20869cebc4ab14575fdfb9f08f60"
+            "id": 16044528800,
+            "sha256": "dd5d00e555912c3a1ab0aacfcaaebce251c5d993ef5181c945a7627cf45a75cd"
           }
         }
       }
