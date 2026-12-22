@@ -1,5 +1,5 @@
 {
-  "release": "0.0.4",
+  "release": "0.0.5",
   "packages": [
     {
       "name": "intentumdiff-python",
@@ -39,19 +39,19 @@
       "name": "intentumdiff-vscode",
       "repo": "buchochelliq-labs/intentumdiff-vscode",
       "kind": "vsix",
-      "version": "0.0.4",
-      "tag": "v0.0.4",
+      "version": "0.0.5",
+      "tag": "v0.0.5",
       "branch": "main",
       "rc_branch": "release/v0.0.3-rc",
       "workflow": "publish.yml",
       "open_vsx": "buchochelliq-labs/intentumdiff",
       "pins": {
-        "run_id": 46236804271,
-        "artifact_id": 15300252799,
-        "sha256": "9050a014d7b7b8169c78b8148d91f459c1a7853703fd7e3598cb6e160c6cbbc8",
-        "source_sha": "aa5dfdb7454ac21785877f4d2bc4bc545c4fba76",
-        "media_artifact_id": 15300293211,
-        "media_sha256": "32eb193e79033a453ab4d2d657608db7c56b45f204a20e3d329b51a5b895408c"
+        "run_id": 50925488297,
+        "artifact_id": 17490752349,
+        "sha256": "1958b83abad74680582944cd7766db8fa818645fe6f8d0f9f9e66b32fc5e6ce2",
+        "source_sha": "fbd64efbe09103c8b83c952bc226df3978e0432d",
+        "media_artifact_id": 17492385215,
+        "media_sha256": "a5f406b7520733134f4d7fd04bece3ac8c10c6e2b26a2fdd2b9e1b2424bf5e7e"
       }
     }
   ]
