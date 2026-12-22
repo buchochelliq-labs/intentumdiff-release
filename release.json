@@ -1,5 +1,5 @@
 {
-  "release": "0.0.5",
+  "release": "0.0.6",
   "packages": [
     {
       "name": "intentumdiff-python",
@@ -39,8 +39,8 @@
       "name": "intentumdiff-vscode",
       "repo": "buchochelliq-labs/intentumdiff-vscode",
       "kind": "vsix",
-      "version": "0.0.5",
-      "tag": "v0.0.5",
+      "version": "0.0.6",
+      "tag": "v0.0.6",
       "branch": "main",
       "rc_branch": "release/v0.0.3-rc",
       "workflow": "publish.yml",
