@@ -46,12 +46,12 @@
       "workflow": "publish.yml",
       "open_vsx": "buchochelliq-labs/intentumdiff",
       "pins": {
-        "run_id": 50961891573,
-        "artifact_id": 17506777023,
-        "sha256": "10c00ff2ec678a1adabb05cd379764253404b3a08ebce0c70175ed73112757fc",
-        "source_sha": "72a503aaa31a26fda3b32a307277809e8604da3e",
-        "media_artifact_id": 17507562021,
-        "media_sha256": "380280366d2713afddcdd90e8d4fae25b7de835226bc3115d334684fa58a6001"
+        "run_id": 50964548985,
+        "artifact_id": 17508051452,
+        "sha256": "f9438ff66e9f6728074c2191654c7a3d17fde7cc9a838733ae2140a135f2de07",
+        "source_sha": "e3d3cc61ebc4852f8b25f3bcc37abb3b7ccf873a",
+        "media_artifact_id": 17509470269,
+        "media_sha256": "21645f56086ddaa34635ba87f60f5b29660d2e0f8e693d62aac40f35ded61d35"
       }
     }
   ]
