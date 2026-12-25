@@ -6,31 +6,31 @@
       "repo": "buchochelliq-labs/intentumdiff-python",
       "kind": "pypi-wheels",
       "distribution": "intentumdiff-python",
-      "version": "0.0.3b5",
-      "tag": "v0.0.3b5",
+      "version": "0.0.3b6",
+      "tag": "v0.0.3b6",
       "branch": "main",
       "rc_branch": "release/v0.0.3-rc",
       "workflow": "publish.yml",
       "pins": {
-        "run_id": 50761148233,
-        "source_sha": "72aab9714b9d71ef84c94818f41fffbb97ea9c64",
-        "core_sha": "05bbdab9445f88996754cc39d41a43ac5186af0f",
+        "run_id": 51670166030,
+        "source_sha": "89d813be94c98449268ff47657b19a0220d6141e",
+        "core_sha": "357dee953cec5c5cf54fe1bb110c6ff8349ab2a8",
         "wheels": {
           "ubuntu-latest": {
-            "id": 17423442056,
-            "sha256": "677e19a1bf3befeb25ec39000c147f4987dab252fe58327c11e986f8aeaf3dec"
+            "id": 17806165837,
+            "sha256": "9f944b59621f826db42cb637f2aeae37270752fd7557cd49858c0db364569b58"
           },
           "macos-latest": {
-            "id": 17424792479,
-            "sha256": "271543637cf8540af528c11f1c24e6b38acf3b2c9368ddbbfce53e5cd2425ca4"
+            "id": 17806879874,
+            "sha256": "48f87d27c3295915f8c16e1ed33365f7385b3a5c7b3d2e0e6c8b8f1c39e2e507"
           },
           "windows-latest": {
-            "id": 17424163585,
-            "sha256": "ad7faf33a1516000e63c535ec7cc953173e0bcb9673365b8a77c5acc79480a10"
+            "id": 17806411277,
+            "sha256": "7a7764a9d21f8ea7d8d15a962f2707c46de2cad9aea032983cc513c519d88065"
           },
           "windows-11-arm": {
-            "id": 17424902095,
-            "sha256": "aa1616b8d1d571efe274963961e02ee067be84e56201e917ee72adaa3e5b98dd"
+            "id": 17805126147,
+            "sha256": "450bb77dcb0c6e79b2be7c31359d60fb5589b0116e8251865424ff1da62decfa"
           }
         }
       }
